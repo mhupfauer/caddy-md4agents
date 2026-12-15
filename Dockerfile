@@ -51,8 +51,8 @@ FROM caddy:${CADDY_RUNTIME_TAG}
 # the base image.
 # libcurl/libcrypto/libssl are not separate packages on all Alpine versions,
 # so fall back to the always-present curl/openssl packages.
-RUN apk upgrade --no-cache c-ares curl libcurl openssl libcrypto3 libssl3 2>/dev/null \
- || apk upgrade --no-cache c-ares curl openssl
+RUN apk upgrade --no-cache busybox c-ares curl libcurl openssl libcrypto3 libssl3 zlib 2>/dev/null \
+ || apk upgrade --no-cache busybox c-ares curl openssl zlib
 
 COPY --from=builder /out/caddy /usr/bin/caddy
 
