@@ -51,10 +51,10 @@ docker build -t caddy-md4agents:dev .
 ## Conventions
 
 - **Go 1.26 minimum** (`go 1.26.0` directive). The `toolchain` directive
-  (see `go.mod`) is the actual stdlib version Snyk scans via the
-  binary's embedded buildinfo — bump it to the latest 1.26.x patch to clear
+  (see `go.mod`, currently Go 1.27) is the actual stdlib version Snyk scans via the
+  binary's embedded buildinfo — bump it to the latest 1.27.x patch to clear
   stdlib CVEs, never lower it. Keep the build-stage `GO_BUILDER_TAG` in the
-  Dockerfile on the matching `1.26-alpine` floating tag so the published
+  Dockerfile on the matching `1.27-alpine` floating tag so the published
   image's stdlib stays in lockstep. See [Clearing CVEs](#clearing-cves).
 - **gofmt strict** — CI fails on any `gofmt -l` output.
 - **No new top-level packages.** Plugin is intentionally one flat package;
@@ -88,7 +88,7 @@ markdown_for_agents { root /var/www/site }  # right
 Snyk alerts on this repo fall into three buckets, each with a fixed remedy:
 
 - **Go stdlib CVEs (`go.mod`)** — bump the `toolchain` directive to the
-  latest 1.26.x patch (`go test ./... && go vet ./...` to confirm), then let
+  latest 1.27.x patch (`go test ./... && go vet ./...` to confirm), then let
   CI's `xcaddy build` re-embed the patched buildinfo. Verify with
   `go version <binary>` → should report the new toolchain.
 - **Base-image package CVEs (`Dockerfile`, e.g. curl/openssl)** — the runtime

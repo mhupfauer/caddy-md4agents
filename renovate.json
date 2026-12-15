@@ -20,7 +20,7 @@
       "groupName": "go modules"
     },
     {
-      "description": "Go toolchain is coupled to the Dockerfile builder tag and the CI matrix (the required check name contains the Go minor). The maintenance job bumps these together; keep Renovate to patch releases.",
+      "description": "Go toolchain is coupled to the Dockerfile builder tag (CI reads it from go.mod). The maintenance job bumps these together; keep Renovate to patch releases.",
       "matchDepNames": ["go", "golang"],
       "matchUpdateTypes": ["major", "minor"],
       "enabled": false
