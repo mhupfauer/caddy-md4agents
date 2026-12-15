@@ -15,24 +15,21 @@ concurrency:
 
 jobs:
   test:
-    name: vet + test (Go ${{ matrix.go }})
+    # Stable name: it is a required status check in branch protection, so it
+    # must not change when the Go version does. The Go version comes from
+    # go.mod (`toolchain` directive) — single source of truth.
+    name: vet + test
     runs-on: ubuntu-latest
     # Scoped here (not workflow-level) so the `build` job stays read-only;
     # only the coverage-report step needs to push to the wiki.
     permissions:
       contents: write
-    strategy:
-      matrix:
-        # go.mod requires Go 1.26 (bumped to clear stdlib CVEs flagged by
-        # Snyk against older toolchain versions). Single version in the
-        # matrix until 1.27 ships.
-        go: ['1.26']
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-go@v7
         with:
-          go-version: ${{ matrix.go }}
+          go-version-file: go.mod
           cache: true
 
       - name: gofmt
@@ -54,7 +51,6 @@ jobs:
         run: go tool cover -func=coverage.out | tail -1
 
       - name: upload coverage artifact
-        if: matrix.go == '1.26'
         uses: actions/upload-artifact@v7
         with:
           name: coverage
@@ -66,7 +62,7 @@ jobs:
       # PRs get a comment with the coverage diff; main commits update
       # the badge served from the wiki.
       - name: coverage report (wiki + PR comment)
-        if: matrix.go == '1.26' && github.event_name != 'workflow_dispatch'
+        if: github.event_name != 'workflow_dispatch'
         # Pinned to the SHA v0 currently resolves to (v0.3.3,
         # 2026-12-15). Re-pin after upstream review when bumping.
         uses: ncruces/go-coverage-report@69fd9ab687d384cc6c78c31967e204abdfa21271  # v0.3.3
@@ -85,7 +81,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.26'
+          go-version-file: go.mod
           cache: true
 
       - name: install xcaddy

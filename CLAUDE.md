@@ -117,10 +117,10 @@ Snyk alerts on this repo fall into three buckets, each with a fixed remedy:
   open bot PRs into one consolidated PR, tracks the upstream Caddy release,
   triages Dependabot/code-scanning alerts and republishes the image after
   merging.
-- **Coupled pins — bump together:** Go = `go.mod` `toolchain` +
-  Dockerfile `GO_BUILDER_TAG` + `ci.yml` matrix (the required check is named
-  `vet + test (Go 1.26)`, so a Go minor bump also needs branch protection
-  updated); xcaddy = Dockerfile `XCADDY_VERSION` + `ci.yml` + this file.
+- **Coupled pins — bump together:** Go = `go.mod` `go`/`toolchain`
+  directives + Dockerfile `GO_BUILDER_TAG` (CI reads the version from
+  `go.mod`; the required check is just `vet + test`, so Go bumps never touch
+  branch protection); xcaddy = Dockerfile `XCADDY_VERSION` + `ci.yml` + this file.
 
 ## CI tag → image flow
 
