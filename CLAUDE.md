@@ -127,6 +127,9 @@ Snyk alerts on this repo fall into three buckets, each with a fixed remedy:
 - `ci.yml` runs tests + `xcaddy build` on every push/PR.
 - `docker.yml` builds & publishes `ghcr.io/mhupfauer/caddy-md4agents` on
   tag pushes and manual dispatch — **not** on every push to main.
+- The Dockerfile build stage runs on `$BUILDPLATFORM` and cross-compiles with
+  `GOOS`/`GOARCH` from `TARGETOS`/`TARGETARCH`: never compile under QEMU.
+  Only the tiny runtime-stage `apk upgrade` runs emulated for the foreign arch.
 - `base-image-refresh.yml` rebuilds daily, but only if the upstream
   `caddy` base image SHA changed.
 
