@@ -51,7 +51,7 @@ docker build -t caddy-md4agents:dev .
 ## Conventions
 
 - **Go 1.26 minimum** (`go 1.26.0` directive). The `toolchain` directive
-  (currently `go1.26.5`) is the actual stdlib version Snyk scans via the
+  (see `go.mod`) is the actual stdlib version Snyk scans via the
   binary's embedded buildinfo — bump it to the latest 1.26.x patch to clear
   stdlib CVEs, never lower it. Keep the build-stage `GO_BUILDER_TAG` in the
   Dockerfile on the matching `1.26-alpine` floating tag so the published
@@ -97,7 +97,7 @@ Snyk alerts on this repo fall into three buckets, each with a fixed remedy:
   it no-ops cleanly if Alpine hasn't shipped the fix yet. `base-image-refresh.yml`
   picks up the upstream fix automatically once published.
 - **Dependency CVEs (module graph)** — `go get <module>@<fixed>` +
-  `go mod tidy`, mirroring the existing Dependabot `go-deps` group. If the
+  `go mod tidy`, mirroring Renovate's `go modules` group. If the
   upstream fix is only on `master` (no tagged release), pin to the fix commit
   (`go get <module>@<commit>` → pseudo-version) and revert to the release once
   published. For `github.com/caddyserver/caddy/v2` specifically, `xcaddy` must
@@ -105,6 +105,22 @@ Snyk alerts on this repo fall into three buckets, each with a fixed remedy:
   `$(go list -m -f '{{.Version}}' github.com/caddyserver/caddy/v2)` — or it
   builds the latest *release* and the container binary ships the vulnerable
   Caddy even though `go.mod` is patched (SCA passes, Container scan still fails).
+
+## Dependency updates
+
+- **Renovate** (`renovate.json`) is the only version updater: weekly, Sunday
+  before 06:00 Europe/Berlin, grouped PRs, dependency dashboard issue. Go
+  minor/major and the `caddy` base image are excluded on purpose (coupled pins,
+  see below / `base-image-refresh.yml`).
+- **Dependabot security updates** stay on (repo setting, no `dependabot.yml`).
+- A **weekly maintenance job** on Markus's Mac mini (outside this repo) folds
+  open bot PRs into one consolidated PR, tracks the upstream Caddy release,
+  triages Dependabot/code-scanning alerts and republishes the image after
+  merging.
+- **Coupled pins — bump together:** Go = `go.mod` `toolchain` +
+  Dockerfile `GO_BUILDER_TAG` + `ci.yml` matrix (the required check is named
+  `vet + test (Go 1.26)`, so a Go minor bump also needs branch protection
+  updated); xcaddy = Dockerfile `XCADDY_VERSION` + `ci.yml` + this file.
 
 ## CI tag → image flow
 

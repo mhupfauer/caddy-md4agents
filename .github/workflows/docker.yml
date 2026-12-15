@@ -31,12 +31,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # caddy:builder is build-toolchain-only (no `caddy` binary on PATH);
-          # caddy:latest is the runtime image and carries the binary.
-          docker pull --quiet caddy:latest
-          version=$(docker run --rm caddy:latest caddy version | awk '{print $1}' | sed 's/^v//')
+          # The shipped binary is built by xcaddy from the Caddy version
+          # pinned in go.mod (see Dockerfile), not the one inside
+          # caddy:latest, so label the image with the go.mod pin.
+          version=$(awk '$1 == "github.com/caddyserver/caddy/v2" {print $2}' go.mod | sed 's/^v//')
           if [[ -z "$version" ]]; then
-            echo "::error::failed to resolve upstream Caddy version"
+            echo "::error::failed to resolve Caddy version from go.mod"
             exit 1
           fi
           # Capture the manifest digest so base-image-refresh.yml can detect

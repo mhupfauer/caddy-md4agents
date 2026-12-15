@@ -1,6 +1,40 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": [
-    "config:recommended"
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "timezone": "Europe/Berlin",
+  "schedule": ["before 6am on sunday"],
+  "automerge": false,
+  "dependencyDashboard": {"enabled": true},
+  "labels": ["dependencies"],
+  "postUpdateOptions": ["gomodTidy"],
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "labels": ["security"]
+  },
+  "packageRules": [
+    {
+      "description": "One PR for all non-major Go module bumps; the module graph moves together (Caddy pulls most of it).",
+      "matchManagers": ["gomod"],
+      "matchDepTypes": ["require", "indirect"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
+      "groupName": "go modules"
+    },
+    {
+      "description": "Go toolchain is coupled to the Dockerfile builder tag and the CI matrix (the required check name contains the Go minor). The maintenance job bumps these together; keep Renovate to patch releases.",
+      "matchDepNames": ["go", "golang"],
+      "matchUpdateTypes": ["major", "minor"],
+      "enabled": false
+    },
+    {
+      "description": "One PR for GitHub Actions.",
+      "matchManagers": ["github-actions"],
+      "groupName": "github actions"
+    },
+    {
+      "description": "caddy:latest is tracked deliberately; base-image-refresh.yml rebuilds when it moves.",
+      "matchManagers": ["dockerfile"],
+      "matchDepNames": ["caddy"],
+      "enabled": false
+    }
   ]
 }
