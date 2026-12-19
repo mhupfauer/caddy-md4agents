@@ -1,9 +1,12 @@
 package md4agents
 
 import (
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
 )
 
 // negotiateMarkdown decides whether the caller wants Markdown for this request.
@@ -81,4 +84,68 @@ func parseAcceptPart(part string) (mime string, q float64) {
 		}
 	}
 	return mime, q
+}
+
+// varyAcceptWriter adds "Accept" to the Vary header of HTML responses that
+// pass through without conversion. The same URL is served as markdown to a
+// client that negotiates for it (`Accept: text/markdown`), so without the
+// token a shared cache (CDN) could hand a stored HTML response to an agent,
+// or keep serving whichever variant it saw first. Non-HTML responses are
+// left alone: they are never converted, and `Vary: Accept` would only
+// fragment caches for images and stylesheets.
+//
+// Embedding caddyhttp.ResponseWriterWrapper keeps http.ResponseController
+// (Flush, Hijack, deadlines) working through Unwrap.
+type varyAcceptWriter struct {
+	*caddyhttp.ResponseWriterWrapper
+	decided bool
+}
+
+func newVaryAcceptWriter(w http.ResponseWriter) *varyAcceptWriter {
+	return &varyAcceptWriter{ResponseWriterWrapper: &caddyhttp.ResponseWriterWrapper{ResponseWriter: w}}
+}
+
+// addVary runs once, just before the final response header is committed.
+func (v *varyAcceptWriter) addVary() {
+	if v.decided {
+		return
+	}
+	v.decided = true
+	h := v.Header()
+	if !isHTMLContentType(h.Get("Content-Type")) {
+		return
+	}
+	for _, val := range h.Values("Vary") {
+		for _, tok := range strings.Split(val, ",") {
+			tok = strings.TrimSpace(tok)
+			if tok == "*" || strings.EqualFold(tok, "Accept") {
+				return
+			}
+		}
+	}
+	h.Add("Vary", "Accept")
+}
+
+func (v *varyAcceptWriter) WriteHeader(code int) {
+	if code >= 200 { // 1xx (e.g. 103 Early Hints) is not the final header
+		v.addVary()
+	}
+	v.ResponseWriterWrapper.WriteHeader(code)
+}
+
+func (v *varyAcceptWriter) Write(p []byte) (int, error) {
+	v.addVary()
+	return v.ResponseWriterWrapper.Write(p)
+}
+
+// ReadFrom must be intercepted too: the embedded wrapper's ReadFrom hands
+// the copy straight to the underlying writer, which would commit an
+// implicit 200 without passing through Write.
+func (v *varyAcceptWriter) ReadFrom(r io.Reader) (int64, error) {
+	v.addVary()
+	return v.ResponseWriterWrapper.ReadFrom(r)
+}
+
+func isHTMLContentType(ct string) bool {
+	return strings.Contains(ct, "text/html") || strings.Contains(ct, "application/xhtml")
 }

@@ -60,10 +60,32 @@ func (j *janitor) run(ctx context.Context) {
 }
 
 func (j *janitor) sweep(ctx context.Context) {
+	// Both trees are opened as os.Root, so every lookup and delete stays
+	// inside them even if a directory is swapped for a symlink while the
+	// walk runs. A plain WalkDir + os.Remove would follow such a symlink
+	// wherever it points. If either tree can't be opened (e.g. root is
+	// mid-deploy), skip the sweep rather than treat every sidecar as an
+	// orphan.
+	cacheRoot, err := os.OpenRoot(j.m.cacheResolved)
+	if err != nil {
+		j.m.log.Debug("janitor: cannot open cache dir", zap.Error(err))
+		return
+	}
+	defer cacheRoot.Close()
+	srcRoot, err := os.OpenRoot(j.m.rootResolved)
+	if err != nil {
+		j.m.log.Debug("janitor: cannot open root", zap.Error(err))
+		return
+	}
+	defer srcRoot.Close()
+
 	var removed int
-	err := filepath.WalkDir(j.m.cacheResolved, func(path string, d os.DirEntry, err error) error {
-		if err != nil || ctx.Err() != nil {
+	err = fs.WalkDir(cacheRoot.FS(), ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
 			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 		if d.IsDir() {
 			return nil
@@ -72,16 +94,13 @@ func (j *janitor) sweep(ctx context.Context) {
 		if !strings.HasSuffix(path, ".html.md") {
 			return nil
 		}
-		rel, err := filepath.Rel(j.m.cacheResolved, path)
-		if err != nil {
-			return nil
-		}
-		sourceRel := strings.TrimSuffix(rel, ".md") // back to "...html"
-		source := filepath.Join(j.m.rootResolved, sourceRel)
+		name := filepath.FromSlash(path)
+		source := strings.TrimSuffix(name, ".md") // back to "...html"
 		// Only treat a confirmed not-exist as "orphan". A transient
-		// EIO/ESTALE during an NFS flap would otherwise cause us to
-		// delete the entire sidecar cache.
-		_, statErr := os.Stat(source)
+		// EIO/ESTALE during an NFS flap (or a source symlink pointing
+		// outside root) would otherwise cause us to delete sidecars that
+		// are still in use.
+		_, statErr := srcRoot.Stat(source)
 		if statErr == nil {
 			return nil
 		}
@@ -90,7 +109,7 @@ func (j *janitor) sweep(ctx context.Context) {
 				zap.String("source", source), zap.Error(statErr))
 			return nil
 		}
-		if err := os.Remove(path); err == nil {
+		if err := cacheRoot.Remove(name); err == nil {
 			removed++
 		}
 		return nil

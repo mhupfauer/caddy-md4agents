@@ -114,8 +114,6 @@ func (c *markdownCache) put(key string, e *entry) bool {
 	return true
 }
 
-func (c *markdownCache) purge(key string) { c.lru.Remove(key) }
-
 // do collapses concurrent calls for the same key.
 func (c *markdownCache) do(key string, fn func() (*entry, error)) (*entry, error) {
 	if e, ok := c.get(key); ok {

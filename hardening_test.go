@@ -1,6 +1,7 @@
 package md4agents
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -8,6 +9,12 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/JohannesKaufmann/html-to-markdown/v2/converter"
+	"github.com/caddyserver/caddy/v2"
+	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
+	"golang.org/x/net/html"
 )
 
 func TestSymlinkEscapeBlocked(t *testing.T) {
@@ -271,5 +278,45 @@ func TestDotDotTraversalConfinedToRoot(t *testing.T) {
 		if strings.Contains(rec.Body.String(), "SECRET") {
 			t.Fatalf("%s: traversal leaked %q", p, rec.Body.String())
 		}
+	}
+}
+
+// A static conversion that times out is an overload: ServeHTTP must answer
+// 503 (redacted), not fall through or report a 500.
+func TestStaticConversionTimeoutIs503(t *testing.T) {
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, "slow.html"), "<html><body><p>slow</p></body></html>")
+	m := newTestModule(t, root)
+	m.ConvertTimeout = caddy.Duration(20 * time.Millisecond)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	m.conv.Register.PreRenderer(func(converter.Context, *html.Node) { <-release }, converter.PriorityEarly)
+
+	err := m.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/slow.md", nil),
+		passNext(func(http.ResponseWriter, *http.Request) error {
+			t.Error("timed-out static conversion fell through to the next handler")
+			return nil
+		}))
+	var he caddyhttp.HandlerError
+	if !errors.As(err, &he) || he.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected a 503 HandlerError, got %T %v", err, err)
+	}
+	if strings.Contains(err.Error(), root) || strings.Contains(err.Error(), "slow.html") {
+		t.Fatalf("error leaks server path: %v", err)
+	}
+}
+
+// Other static failures keep their plain (500) error.
+func TestStaticNonTimeoutErrorIsNot503(t *testing.T) {
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, "big.html"), "<html><body>"+strings.Repeat("x", 16<<10)+"</body></html>")
+	m := newTestModule(t, root)
+	m.MaxBodyBytes = 8 << 10
+
+	err := m.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/big.md", nil),
+		passNext(func(http.ResponseWriter, *http.Request) error { return nil }))
+	var he caddyhttp.HandlerError
+	if err == nil || (errors.As(err, &he) && he.StatusCode == http.StatusServiceUnavailable) {
+		t.Fatalf("size-cap failure should stay a plain error, got %v", err)
 	}
 }
