@@ -2,7 +2,7 @@
 
 # We build with an explicit modern Go toolchain (not caddy:builder) so the
 # resulting binary's embedded buildinfo points at a Go stdlib without the
-# CVEs Snyk flags for older toolchains. Runtime stays on the official
+# CVEs of older toolchains. Runtime stays on the official
 # caddy image; override either tag to pin a release.
 ARG GO_BUILDER_TAG=1.27-alpine
 ARG CADDY_RUNTIME_TAG=latest
@@ -66,7 +66,7 @@ RUN CADDY_VERSION="$(go list -m -f '{{.Version}}' github.com/caddyserver/caddy/v
 FROM caddy:${CADDY_RUNTIME_TAG}
 
 # Pull patched c-ares/curl/openssl (and their libs, when present) from the
-# Alpine repo to clear the c-ares, curl, and openssl CVEs Snyk flags against
+# Alpine repo to clear the c-ares, curl, and openssl CVEs flagged against
 # the base image.
 # libcurl/libcrypto/libssl are not separate packages on all Alpine versions,
 # so fall back to the always-present curl/openssl packages.
