@@ -51,8 +51,8 @@ docker build -t caddy-md4agents:dev .
 ## Conventions
 
 - **Go 1.26 minimum** (`go 1.26.0` directive). The `toolchain` directive
-  (see `go.mod`, currently Go 1.27) is the actual stdlib version Snyk scans via the
-  binary's embedded buildinfo — bump it to the latest 1.27.x patch to clear
+  (see `go.mod`, currently Go 1.27) is the actual stdlib version compiled into the
+  binary (embedded buildinfo) — bump it to the latest 1.27.x patch to clear
   stdlib CVEs, never lower it. Keep the build-stage `GO_BUILDER_TAG` in the
   Dockerfile on the matching `1.27-alpine` floating tag so the published
   image's stdlib stays in lockstep. See [Clearing CVEs](#clearing-cves).
@@ -78,14 +78,14 @@ markdown_for_agents { root /var/www/site }  # right
 ## Security / scanning
 
 - **CodeQL** on push + weekly cron.
-- **Snyk** SAST/SCA/IaC/Container — gated on `SNYK_TOKEN` repo secret;
-  preflight short-circuits cleanly when the secret is absent.
+- **Dependabot alerts** + security updates for the Go module graph.
+- No Snyk (removed 2026-12; the free quota kept running out).
 - Vuln reports: GitHub Security Advisories (private). Don't open public
   issues for security findings.
 
 ### Clearing CVEs
 
-Snyk alerts on this repo fall into three buckets, each with a fixed remedy:
+Vulnerability alerts on this repo fall into three buckets, each with a fixed remedy:
 
 - **Go stdlib CVEs (`go.mod`)** — bump the `toolchain` directive to the
   latest 1.27.x patch (`go test ./... && go vet ./...` to confirm), then let
@@ -104,7 +104,7 @@ Snyk alerts on this repo fall into three buckets, each with a fixed remedy:
   be given the version — CI and the Dockerfile pass
   `$(go list -m -f '{{.Version}}' github.com/caddyserver/caddy/v2)` — or it
   builds the latest *release* and the container binary ships the vulnerable
-  Caddy even though `go.mod` is patched (SCA passes, Container scan still fails).
+  Caddy even though `go.mod` is patched (go.mod looks patched, the shipped binary is not).
 
 ## Dependency updates
 
