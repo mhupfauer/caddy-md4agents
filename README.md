@@ -154,8 +154,8 @@ example.com {
 
 | Field | Default | Notes |
 | ----- | ------- | ----- |
-| `root` | — | Static file root. Enables the static-first path. |
-| `cache_dir` | `<caddy-data-dir>/md4agents/<hash>` | Disk write-through cache; lives outside `root`. |
+| `root` | — | Static file root. Enables the static-first path. A relative path is resolved against Caddy's working directory. |
+| `cache_dir` | `<caddy-data-dir>/md4agents/<hash>` | Disk write-through cache; lives outside `root`. A relative path is resolved against Caddy's working directory. |
 | `url_suffix` | `.md` | URL suffix that requests Markdown. Empty disables. |
 | `query_param` | `format` | Query param checked for `md`/`markdown`. Empty disables. |
 | `cache_size` | `4096` | In-memory LRU entry count. |
