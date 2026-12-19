@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -330,6 +331,11 @@ var (
 func (m *MarkdownForAgents) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp.Handler) error {
 	wantMD, rewritePath := m.negotiate(r)
 	if !wantMD {
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			// This URL may be served as markdown to another client, so
+			// an HTML response must tell shared caches it varies by Accept.
+			w = newVaryAcceptWriter(w)
+		}
 		return next.ServeHTTP(w, r)
 	}
 
@@ -341,6 +347,13 @@ func (m *MarkdownForAgents) ServeHTTP(w http.ResponseWriter, r *http.Request, ne
 	if m.Root != "" {
 		served, err := m.serveStatic(w, r, logicalPath)
 		if err != nil {
+			// A conversion that ran out of time (or waited too long for a
+			// free slot) is an overload, not a server fault: answer 503 so
+			// clients and load balancers back off and retry. The error
+			// text stays redacted ("source unavailable").
+			if errors.Is(err, context.DeadlineExceeded) {
+				return caddyhttp.Error(http.StatusServiceUnavailable, err)
+			}
 			return err
 		}
 		if served {

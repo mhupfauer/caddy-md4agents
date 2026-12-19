@@ -61,14 +61,21 @@ jobs:
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "Last build embedded = ${digest:-<none>}"
 
+      # Step outputs go through env, never `${{ }}` inside `run:`: the
+      # "ours" digest is read from an image label, and expression text is
+      # pasted into the script before the shell parses it.
       - name: Dispatch docker.yml if upstream changed
         if: steps.upstream.outputs.digest != steps.ours.outputs.digest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OURS: ${{ steps.ours.outputs.digest }}
+          UPSTREAM: ${{ steps.upstream.outputs.digest }}
         run: |
-          echo "::notice::caddy:latest moved (${{ steps.ours.outputs.digest }} -> ${{ steps.upstream.outputs.digest }}); triggering docker.yml"
+          echo "::notice::caddy:latest moved (${OURS} -> ${UPSTREAM}); triggering docker.yml"
           gh workflow run docker.yml --ref main --repo "$GITHUB_REPOSITORY"
 
       - name: Up to date
         if: steps.upstream.outputs.digest == steps.ours.outputs.digest
-        run: echo "caddy:latest unchanged (${{ steps.upstream.outputs.digest }}); skipping rebuild"
+        env:
+          UPSTREAM: ${{ steps.upstream.outputs.digest }}
+        run: echo "caddy:latest unchanged (${UPSTREAM}); skipping rebuild"

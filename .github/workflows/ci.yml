@@ -20,12 +20,14 @@ jobs:
     # go.mod (`toolchain` directive) — single source of truth.
     name: vet + test
     runs-on: ubuntu-latest
-    # Scoped here (not workflow-level) so the `build` job stays read-only;
-    # only the coverage-report step needs to push to the wiki.
-    permissions:
-      contents: write
+    # Read-only on purpose: `go test` runs init() code from every module in
+    # the graph (and the branch's own code on same-repo PRs such as
+    # Renovate's), and anything running in a job can read that job's token.
+    # The wiki push lives in the separate `coverage-report` job below.
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-go@v7
         with:
@@ -57,12 +59,35 @@ jobs:
           path: coverage.out
           retention-days: 7
 
-      # Publishes coverage.html + coverage.svg to the repo's wiki. The
-      # wiki is auto-initialized on first run. No third-party service.
-      # PRs get a comment with the coverage diff; main commits update
-      # the badge served from the wiki.
+  # Publishes coverage.html + coverage.svg to the repo's wiki. The wiki is
+  # auto-initialized on first run. No third-party service. PRs get a comment
+  # with the coverage diff; main commits update the badge served from the
+  # wiki. Kept out of `test` so the contents:write token never shares a
+  # runner with test execution: this job only checks out sources, fetches
+  # the coverage profile and renders the report. Non-blocking, as before.
+  coverage-report:
+    name: coverage report
+    needs: test
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: write   # push the report to the wiki
+      actions: read     # download this run's coverage artifact
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: download coverage artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name coverage --dir .
+
       - name: coverage report (wiki + PR comment)
-        if: github.event_name != 'workflow_dispatch'
         # Pinned to the SHA v0 currently resolves to (v0.3.3,
         # 2026-12-15). Re-pin after upstream review when bumping.
         uses: ncruces/go-coverage-report@69fd9ab687d384cc6c78c31967e204abdfa21271  # v0.3.3
@@ -78,6 +103,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-go@v7
         with:

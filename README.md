@@ -156,7 +156,7 @@ example.com {
 | `cache_entry_bytes` | `1048576` (1 MiB) | Per-entry cap; oversized entries are rejected. |
 | `cache_ttl` | `15m` | TTL for in-memory entries; disk uses mtime. Use `cache_ttl 0` or `cache_ttl never` to disable TTL eviction entirely (operator must purge manually). |
 | `max_body_bytes` | `4194304` (4 MiB) | Source HTML size cap (both static disk reads and dynamic captures). |
-| `convert_timeout` | `5s` | Per-conversion timeout; on exceed, returns 503. |
+| `convert_timeout` | `5s` | Per-conversion timeout, also bounding the wait for a free conversion slot. On exceed the static path answers `503`; the dynamic path serves the original HTML. |
 | `max_concurrent` | `max(4, NumCPU)` | Conversion semaphore — bounds CPU/goroutine usage. |
 | `pregenerate` | `false` | Walk `root` on startup and warm the cache. |
 | `janitor_interval` | `0` (off) | Periodic orphan-sidecar cleanup interval. |
@@ -180,6 +180,9 @@ The shared cache is, well, shared, so a few hard rules apply:
   `/api/p?id=2` do not collide.
 - The in-memory cache is bounded by both entry count and total bytes;
   per-entry oversized responses are rejected outright.
+- HTML responses that pass through unconverted (`GET`/`HEAD`) get `Accept`
+  added to `Vary`, so a shared cache in front of Caddy keeps the HTML and
+  markdown variants of a URL apart.
 
 ## Authorization placement
 

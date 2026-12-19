@@ -60,7 +60,8 @@ docker build -t caddy-md4agents:dev .
 - **No new top-level packages.** Plugin is intentionally one flat package;
   if a concept needs separation, use a new `*.go` file.
 - **No `panic` in handlers.** Errors propagate via `caddyhttp.Error` or
-  inline 5xx writes. See `convertWithTimeout` for the timeout-→503 pattern.
+  inline 5xx writes. See `convertWithTimeout` plus the `DeadlineExceeded` →
+  503 mapping in `ServeHTTP` for the timeout pattern.
 - **Sanitize before returning errors to clients** — `TestErrorMessagesDontLeakPaths`
   guards against leaking filesystem paths in error responses.
 - **Cache invariants are tested, not asserted.** Any change to `cache.go`
