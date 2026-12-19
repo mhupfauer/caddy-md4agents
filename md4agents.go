@@ -266,8 +266,24 @@ func (m *MarkdownForAgents) Provision(ctx caddy.Context) error {
 	if len(m.StripTags) == 0 {
 		m.StripTags = []string{"script", "style", "noscript", "iframe", "svg"}
 	}
+	// Make root and cache_dir absolute (relative to Caddy's working
+	// directory) before anything derives from them. Every containment
+	// check compares absolute candidates against rootResolved /
+	// cacheResolved, and filepath.EvalSymlinks keeps a relative input
+	// relative, so a relative root made every file look outside it and
+	// silently disabled the static path.
+	if m.Root != "" {
+		if abs, err := filepath.Abs(m.Root); err == nil {
+			m.Root = abs
+		}
+	}
 	if m.Root != "" && m.CacheDir == "" {
 		m.CacheDir = filepath.Join(caddy.AppDataDir(), "md4agents", safeDirSegment(m.Root))
+	}
+	if m.CacheDir != "" {
+		if abs, err := filepath.Abs(m.CacheDir); err == nil {
+			m.CacheDir = abs
+		}
 	}
 	// Path-style hide entries are compared against absolute paths, as in
 	// file_server; normalize them once.
