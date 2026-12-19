@@ -78,3 +78,42 @@ func pathInside(root, candidate string) bool {
 	}
 	return !strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel)
 }
+
+// pathHidden reports whether filename matches the `hide` list, using the
+// same rules as Caddy's file_server (modules/caddyhttp/fileserver,
+// fileHidden) so one list can be shared between the two:
+//
+//   - an entry without a path separator is a glob matched against each
+//     path component, so "drafts" hides "/site/drafts/a.html" but not
+//     "/site/draftsman.html";
+//   - an entry with a separator hides that path and everything below it
+//     ("/site/private" hides "/site/private/a.html", not "/site/privateer");
+//   - any entry is also tried as a glob against the whole absolute path.
+func pathHidden(filename string, hide []string) bool {
+	if len(hide) == 0 {
+		return false
+	}
+	if abs, err := filepath.Abs(filename); err == nil {
+		filename = abs
+	}
+	sep := string(filepath.Separator)
+	var components []string
+	for _, h := range hide {
+		if !strings.Contains(h, sep) {
+			if components == nil {
+				components = strings.Split(filename, sep)
+			}
+			for _, c := range components {
+				if hidden, _ := filepath.Match(h, c); hidden {
+					return true
+				}
+			}
+		} else if after, ok := strings.CutPrefix(filename, h); ok && strings.HasPrefix(after, sep) {
+			return true
+		}
+		if hidden, _ := filepath.Match(h, filename); hidden {
+			return true
+		}
+	}
+	return false
+}

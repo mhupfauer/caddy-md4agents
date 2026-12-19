@@ -1,6 +1,8 @@
 package md4agents
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -95,7 +97,8 @@ func TestServeStaticGeneratesAndCaches(t *testing.T) {
 func TestServeStaticSidecarReusedUntilSourceChanges(t *testing.T) {
 	root := t.TempDir()
 	srcPath := filepath.Join(root, "page.html")
-	mustWrite(t, srcPath, `<html><body><p>v1</p></body></html>`)
+	src := `<html><body><p>v1</p></body></html>`
+	mustWrite(t, srcPath, src)
 	m := newTestModule(t, root)
 
 	// Prime sidecar.
@@ -105,12 +108,12 @@ func TestServeStaticSidecarReusedUntilSourceChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Tamper with sidecar: replace its content. If our resolver reuses the
-	// sidecar (mtime >= source) we should see the tampered text — proving
-	// no re-conversion happened. Bump sidecar mtime to be safely after source.
+	// Tamper with the sidecar body while keeping a valid header for the
+	// current source. If the resolver reuses the sidecar we see the
+	// tampered text — proving no re-conversion happened.
 	sidecar := filepath.Join(m.CacheDir, "page.html.md")
-	mustWrite(t, sidecar, "tampered\n")
-	bumpMtime(t, sidecar, time.Now().Add(time.Hour))
+	sum := sha256.Sum256([]byte(src))
+	mustWrite(t, sidecar, sidecarHeader(hex.EncodeToString(sum[:]))+"tampered\n")
 
 	// Drop in-memory cache so the resolver has to hit disk.
 	m.cache, _ = newCache(64, 0, 64<<20, 8<<20)
@@ -119,13 +122,19 @@ func TestServeStaticSidecarReusedUntilSourceChanges(t *testing.T) {
 	if _, err := m.serveStatic(rec2, req, "/page.html"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(rec2.Body.String(), "tampered") {
-		t.Fatalf("expected tampered sidecar to be served, got %q", rec2.Body.String())
+	if body := rec2.Body.String(); body != "tampered\n" {
+		t.Fatalf("expected tampered sidecar body to be served, got %q", body)
 	}
 
-	// Now bump source mtime past sidecar — resolver should re-convert and
-	// overwrite. Use the real "v1" body so we know conversion ran.
-	bumpMtime(t, srcPath, time.Now().Add(2*time.Hour))
+	// Now change the source content, deliberately WITHOUT a newer mtime:
+	// the resolver must notice via the content hash, re-convert and
+	// overwrite.
+	st, err := os.Stat(srcPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, srcPath, `<html><body><p>v2</p></body></html>`)
+	bumpMtime(t, srcPath, st.ModTime())
 	m.cache, _ = newCache(64, 0, 64<<20, 8<<20)
 
 	rec3 := httptest.NewRecorder()
@@ -135,7 +144,7 @@ func TestServeStaticSidecarReusedUntilSourceChanges(t *testing.T) {
 	if strings.Contains(rec3.Body.String(), "tampered") {
 		t.Fatalf("stale sidecar served after source change: %q", rec3.Body.String())
 	}
-	if !strings.Contains(rec3.Body.String(), "v1") {
+	if !strings.Contains(rec3.Body.String(), "v2") {
 		t.Fatalf("expected regenerated content, got %q", rec3.Body.String())
 	}
 }

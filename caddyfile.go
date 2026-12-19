@@ -12,9 +12,13 @@ import (
 
 func init() {
 	httpcaddyfile.RegisterHandlerDirective("markdown_for_agents", parseCaddyfile)
-	// Must run before file_server so it can wrap the response. Otherwise
-	// file_server writes HTML and our middleware never sees it.
-	httpcaddyfile.RegisterDirectiveOrder("markdown_for_agents", httpcaddyfile.Before, "file_server")
+	// Must run before every handler whose HTML it converts. Caddy's default
+	// order is ... respond, metrics, reverse_proxy, php_fastcgi, file_server,
+	// and those three terminal handlers never call next. Ordering before
+	// file_server alone left reverse_proxy and php_fastcgi ahead of us, so
+	// reverse-proxy mode silently never ran. Auth directives (basic_auth,
+	// forward_auth) still come earlier in the default order.
+	httpcaddyfile.RegisterDirectiveOrder("markdown_for_agents", httpcaddyfile.Before, "reverse_proxy")
 }
 
 // Caddyfile syntax:
@@ -31,6 +35,7 @@ func init() {
 //	    main_selector   <selector>
 //	    strip_tags      <tag> [<tag>...]
 //	    strip_selectors <selector> [<selector>...]
+//	    hide            <path|glob> [<path|glob>...]  # same rules as file_server hide
 //	}
 //
 // The optional inline argument is a shortcut for `root`.
@@ -164,6 +169,12 @@ func (m *MarkdownForAgents) UnmarshalCaddyfile(d *caddyfile.Dispenser) error {
 				m.StripTags = append(m.StripTags, d.RemainingArgs()...)
 			case "strip_selectors":
 				m.StripSelectors = append(m.StripSelectors, d.RemainingArgs()...)
+			case "hide":
+				args := d.RemainingArgs()
+				if len(args) == 0 {
+					return d.ArgErr()
+				}
+				m.Hide = append(m.Hide, args...)
 			default:
 				return d.Errf("unknown subdirective: %s", d.Val())
 			}

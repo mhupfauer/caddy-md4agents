@@ -54,8 +54,11 @@ func init() {
 // Query param  | `GET /docs/page?format=md`
 // Accept hdr   | `Accept: text/markdown` (q-value aware vs `text/html`)
 //
-// The first two are stripped before the inner handler sees the
-// request, so the upstream still resolves the underlying HTML.
+// The URL suffix is rewritten to `.html` before the inner handler
+// sees the request, so the upstream still resolves the underlying
+// HTML. The upstream is always asked for the complete, uncompressed
+// page (Range, conditional and Accept-Encoding headers are replaced),
+// so partial or compressed bodies never reach the converter or cache.
 //
 // ## Quick start (static site)
 //
@@ -79,8 +82,10 @@ func init() {
 // Author-written `*.md` files win over generated ones; generated
 // artifacts are written to a sidecar cache (`/var/cache/md4agents`
 // by default) and reused on every subsequent request. Edits to
-// source HTML invalidate cache entries automatically (mtime + size
-// stat) — no watcher required.
+// source HTML invalidate cache entries automatically — the in-memory
+// cache keys on mtime + size, and a sidecar is only reused when it
+// records the SHA-256 of the current source bytes, so edits that keep
+// the old mtime are caught too. No watcher required.
 //
 // ## Reverse-proxy mode
 //
@@ -101,7 +106,8 @@ func init() {
 //
 // ## Cache safety
 //
-// Only `GET` and `HEAD` are cacheable. Requests carrying
+// Only `GET` and `HEAD` are negotiated or cached; other methods
+// pass through untouched. Requests carrying
 // `Authorization` or `Cookie` headers bypass the shared cache by
 // default; upstream responses with `Set-Cookie`,
 // `Cache-Control: private/no-store`, or a non-trivial `Vary` are
@@ -197,8 +203,21 @@ type MarkdownForAgents struct {
 
 	// JanitorInterval, when >0 and Root is set, runs a periodic cleanup
 	// of orphaned sidecar files whose source HTML no longer exists.
-	// 0 → off (the lazy mtime check is enough for correctness).
+	// 0 → off (sidecars are validated against the source on use, so
+	// orphans are a disk-hygiene concern only).
 	JanitorInterval caddy.Duration `json:"janitor_interval,omitempty"`
+
+	// Hide lists files and folders the static path must never serve,
+	// with the same matching rules as file_server's `hide`: an entry
+	// without a path separator is a glob matched against every path
+	// component (`drafts`, `.*`); an entry with a separator is an
+	// absolute path (or glob) that hides itself and everything below
+	// it. A hidden match answers 404 and does not fall through.
+	//
+	// The static path reads files from disk directly and cannot see
+	// file_server's configuration, so mirror its `hide` list here.
+	// Placeholders are not supported.
+	Hide []string `json:"hide,omitempty"`
 
 	// internal state
 	conv          *converter.Converter
@@ -249,6 +268,15 @@ func (m *MarkdownForAgents) Provision(ctx caddy.Context) error {
 	}
 	if m.Root != "" && m.CacheDir == "" {
 		m.CacheDir = filepath.Join(caddy.AppDataDir(), "md4agents", safeDirSegment(m.Root))
+	}
+	// Path-style hide entries are compared against absolute paths, as in
+	// file_server; normalize them once.
+	for i, h := range m.Hide {
+		if strings.Contains(h, string(filepath.Separator)) {
+			if abs, err := filepath.Abs(h); err == nil {
+				m.Hide[i] = abs
+			}
+		}
 	}
 
 	m.conv = m.buildConverter()
@@ -376,24 +404,24 @@ func (m *MarkdownForAgents) serveDynamic(w http.ResponseWriter, r *http.Request,
 		}
 	}
 
+	// The upstream request is always a clone, so the inner handler sees the
+	// rewritten path and the request headers can be adjusted without touching r.
+	//
 	// HEAD-on-miss: promote to GET against upstream so we receive a real
 	// HTML body to convert. Without this, RFC 9110 §15.4 lets upstream
 	// return an empty body for HEAD; we'd compute an ETag from empty
 	// markdown that the subsequent GET would not match — silently
 	// breaking client-driven revalidation. The wire response is still
 	// HEAD-correct because writeMarkdown suppresses the body.
-	upstreamReq := r
-	if rewritePath != "" || r.Method == http.MethodHead {
-		r2 := r.Clone(r.Context())
-		if rewritePath != "" {
-			r2.URL.Path = rewritePath
-		}
-		if r.Method == http.MethodHead {
-			r2.Method = http.MethodGet
-		}
-		r2.RequestURI = ""
-		upstreamReq = r2
+	upstreamReq := r.Clone(r.Context())
+	if rewritePath != "" {
+		upstreamReq.URL.Path = rewritePath
 	}
+	if r.Method == http.MethodHead {
+		upstreamReq.Method = http.MethodGet
+	}
+	upstreamReq.RequestURI = ""
+	requestFullRepresentation(upstreamReq.Header)
 
 	rec := newCaptureWriter(w, m.MaxBodyBytes)
 	if err := next.ServeHTTP(rec, upstreamReq); err != nil {
@@ -437,6 +465,35 @@ func (m *MarkdownForAgents) serveDynamic(w http.ResponseWriter, r *http.Request,
 		return rec.flush()
 	}
 	return m.writeMarkdown(w, r, e, nil)
+}
+
+// fullRepresentationStrip lists request headers that let an upstream answer
+// with something other than the complete HTML document: a 206 byte slice
+// (Range, If-Range) or a 304/412 with no body (the conditionals). The
+// conditionals carry validators for the *markdown* representation anyway;
+// writeMarkdown evaluates If-None-Match against the markdown ETag itself.
+var fullRepresentationStrip = []string{
+	"Range",
+	"If-Range",
+	"If-None-Match",
+	"If-Modified-Since",
+	"If-Match",
+	"If-Unmodified-Since",
+}
+
+// requestFullRepresentation rewrites the upstream request headers so the
+// captured body is the whole, uncompressed page. Both properties matter for
+// cache safety: a partial or gzip-encoded body converted to "markdown" would
+// be stored under the page's cache key and served to every later client.
+// Accept-Encoding is pinned to identity rather than deleted, because a
+// deleted header lets Go's transport (used by reverse_proxy) add its own
+// gzip negotiation. An `encode` directive ahead of this handler still
+// compresses the markdown sent to the client.
+func requestFullRepresentation(h http.Header) {
+	for _, k := range fullRepresentationStrip {
+		h.Del(k)
+	}
+	h.Set("Accept-Encoding", "identity")
 }
 
 // cacheCapability returns (canRead, canWrite). HEAD may *read* a cache
@@ -525,8 +582,10 @@ func hasCacheDirective(cc, want string) bool {
 // convertWithTimeout caps both the conversion runtime and the number of
 // concurrent conversions. The semaphore prevents a flood of distinct URLs
 // from spawning unlimited goroutines; the timeout prevents one wedged
-// conversion from blocking everyone else (its goroutine continues so the
-// next request gets a cache hit).
+// conversion from blocking everyone else. A timed-out conversion keeps
+// running in the background and holds its semaphore slot until it ends;
+// its result is discarded. A converter panic is recovered and returned as
+// an error.
 func (m *MarkdownForAgents) convertWithTimeout(ctx context.Context, htmlBytes []byte) (string, error) {
 	timeout := time.Duration(m.ConvertTimeout)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -545,6 +604,19 @@ func (m *MarkdownForAgents) convertWithTimeout(ctx context.Context, htmlBytes []
 	done := make(chan result, 1)
 	go func() {
 		defer func() { <-m.sem }()
+		// This goroutine is outside net/http's per-request panic recovery,
+		// so an unrecovered panic in the converter (third-party code fed
+		// upstream-controlled HTML) would take down the whole process.
+		// Turn it into an ordinary conversion error instead.
+		defer func() {
+			if p := recover(); p != nil {
+				if m.log != nil {
+					m.log.Error("markdown converter panicked",
+						zap.Any("panic", p), zap.Stack("stack"))
+				}
+				done <- result{"", fmt.Errorf("convert: converter panicked")}
+			}
+		}()
 		md, err := m.convert(htmlBytes)
 		done <- result{md, err}
 	}()
@@ -616,6 +688,9 @@ func (m *MarkdownForAgents) writeMarkdown(w http.ResponseWriter, r *http.Request
 		}
 	}
 	h.Set("Content-Type", "text/markdown; charset=utf-8")
+	// The body is author- or upstream-controlled text; never let a
+	// browser sniff it into something executable.
+	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("ETag", e.ETag)
 	setMergedVary(h, stored)
 	h.Set("Content-Length", strconv.Itoa(len(e.Markdown)))

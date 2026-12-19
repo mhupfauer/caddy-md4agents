@@ -25,8 +25,10 @@ Three things kept it small and fast:
    conversion cost (~ms); subsequent requests serve from a sized LRU. Disk
    sidecars survive restarts and worker recycling.
 3. **Stat-based invalidation.** Every request stats the source HTML and keys
-   the cache on `path | mtime | size`. Edits invalidate automatically, no
-   watcher required.
+   the in-memory cache on `path | mtime | size`. Disk sidecars record the
+   SHA-256 of the source they were generated from and are only reused while
+   it matches, so edits that keep the old mtime (reproducible builds,
+   `rsync -a`, restores) are caught too. No watcher required.
 
 A capture-and-convert fallback handles dynamic upstreams (reverse proxy,
 templates, anything that doesn't resolve to a file on disk).
@@ -41,8 +43,10 @@ A request is served Markdown when any of these is true (in order):
 | Query param | `GET /docs/page?format=md` |
 | `Accept` header | `Accept: text/markdown` (with q-value handling vs `text/html`) |
 
-The first two are stripped before the inner handler sees the request, so the
-upstream still resolves the underlying HTML resource.
+Only `GET` and `HEAD` requests are negotiated; every other method passes
+through untouched. The URL suffix is rewritten to `.html` before the inner
+handler sees the request, so the upstream still resolves the underlying HTML
+resource. The query parameter is passed through as-is.
 
 ## Build
 
@@ -125,9 +129,12 @@ example.com {
         main_selector       article
         strip_tags          script style noscript nav footer aside
         strip_selectors     .ads "#cookie-banner"   # quote id selectors — # is a Caddyfile comment
+        hide                drafts                  # mirror file_server's hide list
     }
 
-    file_server
+    file_server {
+        hide drafts
+    }
 }
 ```
 
@@ -164,12 +171,19 @@ example.com {
 | `main_selector` | — | If set, only this element's subtree is converted. |
 | `strip_tags` | `script style noscript iframe svg` | Tags removed entirely from output. |
 | `strip_selectors` | — | Simple `tag`, `.class`, `#id` selectors removed pre-conversion. |
+| `hide` | — | Files/folders the static path never serves (404, no fall-through). Same rules as `file_server`'s `hide`: a bare name is a glob matched against every path component (`drafts`, `.*`); an entry containing `/` is an absolute path hiding itself and everything below it. Placeholders are not supported. |
 
 ## Cache safety
 
 The shared cache is, well, shared, so a few hard rules apply:
 
-- Only `GET` and `HEAD` are cacheable.
+- Only `GET` and `HEAD` are negotiated or cacheable.
+- The upstream is always asked for the complete, uncompressed page: the
+  client's `Range`, `If-Range` and conditional headers are dropped and
+  `Accept-Encoding` is pinned to `identity`. As a backstop, only a `200`
+  response without a (non-identity) `Content-Encoding` is converted, so a
+  partial (`206`) or compressed body can never be cached as a page's
+  markdown. Conditional requests are answered from the markdown `ETag`.
 - Requests with `Authorization` or `Cookie` headers bypass the cache by
   default. Set `allow_authenticated` only when upstream content is not
   user-specific.
@@ -191,10 +205,16 @@ next handler. That means any `basicauth`, `forward_auth`, `jwtauth`, or
 similar middleware that comes **after** `markdown_for_agents` in the
 Caddyfile chain will not run for markdown responses.
 
-In Caddy, the directive runs immediately before `file_server`, so the
-default placement of auth middleware (which is `before file_server`) is
-safe. If you place auth in a `handle` block that wraps both this module
-and `file_server`, ordering is preserved and auth still runs first.
+In Caddy's default directive order this module runs immediately before
+`reverse_proxy` (and therefore before `php_fastcgi` and `file_server`),
+after `basic_auth` and `forward_auth`, so the default placement of auth
+middleware is safe. If you place auth in a `handle` block that wraps both
+this module and the terminal handler, ordering is preserved and auth still
+runs first.
+
+The static path also cannot see `file_server`'s `hide` list. Mirror it in
+this module's `hide` option, otherwise hidden `*.html` and `*.md` files are
+still served as markdown.
 
 If your config puts auth after `file_server` (unusual), or applies path
 matchers that only target `*.html`, ensure the matcher also covers the
@@ -212,6 +232,9 @@ module instances per personalization dimension.
 
 ## File system semantics
 
+- Files matching `hide` (checked against both the requested path and its
+  symlink target) are answered with `404` and never fall through to the
+  next handler.
 - Paths are canonicalized at provision time and on every request via
   `filepath.EvalSymlinks`. If a request's target resolves outside `root`
   (e.g. via a symlink in the tree), the module returns `404` and refuses
@@ -243,13 +266,16 @@ module instances per personalization dimension.
 ```
 
 The `.html.md` double-extension keeps generated artifacts impossible-by-
-convention to confuse with author Markdown.
+convention to confuse with author Markdown. Each sidecar starts with a
+`md4agents-sidecar-v1 sha256=<source hash>` line (stripped before serving);
+sidecars without it, or for different source bytes, are regenerated.
 
 ## Response headers
 
 - `Content-Type: text/markdown; charset=utf-8`
 - `ETag: "<sha256[:16]>"` (strong; supports `If-None-Match` → 304)
 - `Vary: Accept`
+- `X-Content-Type-Options: nosniff`
 
 ## Performance notes
 
