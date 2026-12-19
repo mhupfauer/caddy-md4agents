@@ -1,7 +1,10 @@
 package md4agents
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -9,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"go.uber.org/zap"
 )
@@ -20,6 +22,12 @@ import (
 // happily follow the same symlink and the dynamic capture path would
 // convert and serve the result, defeating the static-path guard.
 var errPathEscape = errors.New("path escapes root")
+
+// errHidden is returned by the path resolvers when the file that would be
+// served matches the `hide` list. Like errPathEscape it is answered with a
+// 404 at the static layer and never falls through: the dynamic path could
+// otherwise fetch the same file from file_server and convert it.
+var errHidden = errors.New("path is hidden")
 
 // errSourceUnavailable wraps a filesystem-level cause without leaking
 // it through the public Error() string. We still want to preserve
@@ -50,9 +58,11 @@ func errSourceUnavailable(cause error) error {
 //
 // Every disk read goes through resolveAndCheck so a malicious symlink under
 // Root can't escape (read), and the sidecar path uses resolveParentAndCheck
-// so write-through can't escape CacheDir either.
+// so write-through can't escape CacheDir either. A file matching the `hide`
+// list is refused with a 404, mirroring file_server.
 //
-// Caches are keyed by absolute source path + mtime + size, so a source edit
+// The in-memory cache is keyed by absolute source path + mtime + size, and
+// sidecars are validated against the source's SHA-256, so a source edit
 // implicitly invalidates without an explicit purge.
 func (m *MarkdownForAgents) serveStatic(w http.ResponseWriter, r *http.Request, logicalPath string) (bool, error) {
 	base := logicalPath
@@ -70,6 +80,9 @@ func (m *MarkdownForAgents) serveStatic(w http.ResponseWriter, r *http.Request, 
 	if err == errPathEscape {
 		return true, m.refuseEscape(w, r, base)
 	}
+	if err == errHidden {
+		return true, m.refuseHidden(w, r)
+	}
 	if author != "" {
 		return true, m.serveFile(w, r, author, "author")
 	}
@@ -77,6 +90,9 @@ func (m *MarkdownForAgents) serveStatic(w http.ResponseWriter, r *http.Request, 
 	htmlPath, err := m.resolveHTML(base)
 	if err == errPathEscape {
 		return true, m.refuseEscape(w, r, base)
+	}
+	if err == errHidden {
+		return true, m.refuseHidden(w, r)
 	}
 	if err != nil {
 		return false, nil
@@ -96,6 +112,26 @@ func (m *MarkdownForAgents) refuseEscape(w http.ResponseWriter, r *http.Request,
 	return nil
 }
 
+// refuseHidden answers a request for a hidden file with the same 404 a
+// file_server `hide` entry produces.
+func (m *MarkdownForAgents) refuseHidden(w http.ResponseWriter, r *http.Request) error {
+	m.log.Debug("refused hidden file", zap.String("path", r.URL.Path))
+	http.NotFound(w, r)
+	return nil
+}
+
+// isHidden checks both the path as requested under Root and its
+// symlink-resolved target, so neither a hidden name nor a link to a hidden
+// file gets through.
+func (m *MarkdownForAgents) isHidden(paths ...string) bool {
+	for _, p := range paths {
+		if pathHidden(p, m.Hide) {
+			return true
+		}
+	}
+	return false
+}
+
 // resolveAuthor returns the canonical path of an author-written `.md`
 // file under Root, or "" if none exists. Returns errPathEscape if a
 // candidate exists but resolves outside Root via symlink — the caller
@@ -113,6 +149,9 @@ func (m *MarkdownForAgents) resolveAuthor(base string) (string, error) {
 			continue
 		}
 		if st, err := os.Stat(real); err == nil && !st.IsDir() {
+			if m.isHidden(candidate, real) {
+				return "", errHidden
+			}
 			return real, nil
 		}
 	}
@@ -132,6 +171,9 @@ func (m *MarkdownForAgents) resolveHTML(base string) (string, error) {
 			continue
 		}
 		if st, err := os.Stat(real); err == nil && !st.IsDir() {
+			if m.isHidden(candidate, real) {
+				return "", errHidden
+			}
 			return real, nil
 		}
 	}
@@ -166,8 +208,8 @@ func (m *MarkdownForAgents) serveFile(w http.ResponseWriter, r *http.Request, ab
 
 // serveGenerated is the lazy-convert + write-through core. The cache key
 // embeds source mtime + size so the in-memory cache is auto-invalidated on
-// source change. The disk sidecar is keyed by source mtime alone — if the
-// source is newer than the sidecar, we re-convert and overwrite.
+// source change. The disk sidecar records the SHA-256 of the source it was
+// generated from and is reused only while that still matches.
 //
 // We stat the source first (cheap, hits the FS cache after the first
 // request) to derive the cache key, *then* open the file only if we'll
@@ -206,7 +248,7 @@ func (m *MarkdownForAgents) serveGenerated(w http.ResponseWriter, r *http.Reques
 				zap.String("file", htmlPath))
 			return nil, errSourceUnavailable(nil)
 		}
-		return m.loadOrGenerateFromFile(r.Context(), htmlPath, f, st2)
+		return m.loadOrGenerateFromFile(r.Context(), htmlPath, f)
 	})
 	if err != nil {
 		return err
@@ -216,17 +258,14 @@ func (m *MarkdownForAgents) serveGenerated(w http.ResponseWriter, r *http.Reques
 
 // loadOrGenerateFromFile reuses the open file handle to avoid the
 // stat/open TOCTOU. The handle is consumed regardless (read or closed).
-func (m *MarkdownForAgents) loadOrGenerateFromFile(ctx context.Context, htmlPath string, f *os.File, st os.FileInfo) (*entry, error) {
+//
+// The source is always read (bounded) so its SHA-256 can be compared with
+// the one recorded in the sidecar. Mtime comparisons are not enough:
+// reproducible builds, `touch -r`, `rsync -a` of fixed-mtime output and
+// restores all change content without producing a newer mtime, and the old
+// markdown would then be served indefinitely.
+func (m *MarkdownForAgents) loadOrGenerateFromFile(ctx context.Context, htmlPath string, f *os.File) (*entry, error) {
 	defer f.Close()
-
-	sidecar := m.sidecarPath(htmlPath)
-	if sidecar != "" {
-		if sst, err := os.Stat(sidecar); err == nil && !sst.ModTime().Before(st.ModTime()) {
-			if data, err := readBoundedFile(sidecar, m.MaxBodyBytes*2); err == nil {
-				return newEntry(data), nil
-			}
-		}
-	}
 
 	htmlBytes, err := io.ReadAll(io.LimitReader(f, m.MaxBodyBytes+1))
 	if err != nil {
@@ -238,6 +277,18 @@ func (m *MarkdownForAgents) loadOrGenerateFromFile(ctx context.Context, htmlPath
 			zap.String("file", htmlPath))
 		return nil, errSourceUnavailable(nil)
 	}
+	sum := sha256.Sum256(htmlBytes)
+	srcHash := hex.EncodeToString(sum[:])
+
+	sidecar := m.sidecarPath(htmlPath)
+	if sidecar != "" {
+		limit := m.MaxBodyBytes*2 + int64(len(sidecarHeader(srcHash)))
+		if data, err := readBoundedFile(sidecar, limit); err == nil {
+			if md, ok := decodeSidecar(data, srcHash); ok {
+				return newEntry(md), nil
+			}
+		}
+	}
 
 	md, err := m.convertWithTimeout(ctx, htmlBytes)
 	if err != nil {
@@ -247,12 +298,40 @@ func (m *MarkdownForAgents) loadOrGenerateFromFile(ctx context.Context, htmlPath
 	mdBytes := []byte(md)
 
 	if sidecar != "" {
-		if err := writeAtomic(sidecar, mdBytes, st.ModTime()); err != nil {
+		if err := writeAtomic(sidecar, encodeSidecar(srcHash, mdBytes)); err != nil {
 			m.log.Warn("sidecar write failed",
 				zap.String("sidecar", sidecar), zap.Error(err))
 		}
 	}
 	return newEntry(mdBytes), nil
+}
+
+// sidecarMagic starts the first line of every sidecar file. The rest of
+// that line is the hex SHA-256 of the source HTML the markdown below it was
+// generated from.
+const sidecarMagic = "md4agents-sidecar-v1 sha256="
+
+func sidecarHeader(srcHash string) string {
+	return sidecarMagic + srcHash + "\n"
+}
+
+func encodeSidecar(srcHash string, md []byte) []byte {
+	h := sidecarHeader(srcHash)
+	out := make([]byte, 0, len(h)+len(md))
+	out = append(out, h...)
+	return append(out, md...)
+}
+
+// decodeSidecar returns the markdown stored in data if its header records
+// srcHash. Sidecars without a header (written by older versions) or
+// generated from different source bytes never match, so they are
+// regenerated and overwritten on next use.
+func decodeSidecar(data []byte, srcHash string) ([]byte, bool) {
+	h := sidecarHeader(srcHash)
+	if !bytes.HasPrefix(data, []byte(h)) {
+		return nil, false
+	}
+	return data[len(h):], true
 }
 
 // loadOrGenerate is the legacy stat-path entry used by the pregenerator,
@@ -273,7 +352,7 @@ func (m *MarkdownForAgents) loadOrGenerate(ctx context.Context, htmlPath string,
 		return nil, fmt.Errorf("source %s exceeds max_body_bytes (%d > %d)",
 			htmlPath, st2.Size(), m.MaxBodyBytes)
 	}
-	return m.loadOrGenerateFromFile(ctx, htmlPath, f, st2)
+	return m.loadOrGenerateFromFile(ctx, htmlPath, f)
 }
 
 // sidecarPath maps a source HTML path to its on-disk markdown cache file.
@@ -321,7 +400,7 @@ func readBoundedFile(path string, cap int64) ([]byte, error) {
 	return data, nil
 }
 
-func writeAtomic(dst string, data []byte, mtime time.Time) error {
+func writeAtomic(dst string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
@@ -339,6 +418,5 @@ func writeAtomic(dst string, data []byte, mtime time.Time) error {
 		os.Remove(tmpName)
 		return err
 	}
-	_ = os.Chtimes(tmpName, mtime, mtime)
 	return os.Rename(tmpName, dst)
 }

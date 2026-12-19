@@ -14,7 +14,17 @@ import (
 // the request used a URL-based hint (suffix or query) that should be stripped
 // before the inner handler sees it, so the upstream still resolves the HTML
 // resource.
+//
+// Only GET and HEAD are negotiated. Every other method passes through
+// untouched: rewriting `DELETE /files/a.md` to `/files/a.html` would aim a
+// state-changing request at a different resource, and the static path
+// would otherwise answer POST/PUT/DELETE with a 200 instead of letting the
+// next handler reject them.
 func (m *MarkdownForAgents) negotiate(r *http.Request) (bool, string) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false, ""
+	}
+
 	// 1. URL suffix (e.g. /docs/page.md → /docs/page.html)
 	if m.URLSuffix != "" && strings.HasSuffix(r.URL.Path, m.URLSuffix) {
 		base := strings.TrimSuffix(r.URL.Path, m.URLSuffix)

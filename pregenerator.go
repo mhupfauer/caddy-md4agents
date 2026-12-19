@@ -101,6 +101,11 @@ func (p *pregenerator) process(ctx context.Context, htmlPath string) {
 			zap.String("file", htmlPath), zap.Error(err))
 		return
 	}
+	// Hidden files are never served, so don't convert them or write
+	// their content into the sidecar cache either.
+	if p.m.isHidden(htmlPath, real) {
+		return
+	}
 	st, err := os.Stat(real)
 	if err != nil || st.IsDir() {
 		return

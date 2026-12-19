@@ -14,14 +14,14 @@ register themselves via `init()`.
 | File | Role |
 |---|---|
 | `md4agents.go` | Module type, `Provision` / `ServeHTTP` / `Cleanup`, headers, ETag, cache key |
-| `caddyfile.go` | Caddyfile parser (`UnmarshalCaddyfile`), directive registration |
-| `static.go` | Static-first path: resolves to disk, author `*.md` wins, sidecar cache under `cache_dir` |
-| `capture.go` | Dynamic path: response capture writer + buffering with size cap |
+| `caddyfile.go` | Caddyfile parser (`UnmarshalCaddyfile`), directive registration (ordered before `reverse_proxy`) |
+| `static.go` | Static-first path: resolves to disk, author `*.md` wins, `hide` refusal, SHA-256-validated sidecar cache under `cache_dir` |
+| `capture.go` | Dynamic path: response capture writer + buffering with size cap; only complete, identity-encoded 200 HTML is convertible |
 | `converter.go` | HTML→Markdown via `html-to-markdown/v2` + selector pre-processing (`main_selector`, `strip_selectors`) |
 | `cache.go` | LRU + byte-budget + TTL + singleflight (`do()`) |
 | `negotiation.go` | Accept-header parsing, q-value preference vs `text/html` |
 | `janitor.go` | Periodic orphan-sidecar sweep when `janitor_interval > 0` |
-| `pathsafe.go` | Symlink resolution + `root` containment check (TOCTOU-safe) |
+| `pathsafe.go` | Symlink resolution + `root` containment check (TOCTOU-safe), `file_server`-compatible `hide` matching |
 | `pregenerator.go` | Optional startup walk that warms the cache |
 | `*_test.go` | Unit + hardening tests; covers cache safety, headers, negotiation, symlink escape, oversized bodies |
 
@@ -137,8 +137,11 @@ Vulnerability alerts on this repo fall into three buckets, each with a fixed rem
 ## When making changes
 
 - Touching the cache or response path? Run `go test -race ./...` and eyeball
-  `cachesafety_test.go` + `hardening_test.go` — both are scenario tests, not
-  unit tests, so failures usually indicate real regressions.
+  `cachesafety_test.go`, `hardening_test.go` and `security_fixes_test.go` —
+  scenario tests, not unit tests, so failures usually indicate real
+  regressions. The dynamic path must keep asking upstream for the full
+  identity representation (`requestFullRepresentation`): a forwarded
+  `Range` or `Accept-Encoding` turns into cache poisoning.
 - Touching `Provision` or Caddyfile parsing? Update both `caddyfile_test.go`
   and the README configuration reference table.
 - Adding a config field? Mirror it in: the struct in `md4agents.go`, the

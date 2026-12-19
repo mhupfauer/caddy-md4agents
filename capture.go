@@ -93,11 +93,21 @@ func (c *captureWriter) flush() error {
 	return err
 }
 
+// isConvertibleHTML reports whether the captured response is a complete,
+// uncompressed HTML document. Only a 200 qualifies: a 206 carries a byte
+// slice of the page, and converting (then caching) it would replace the
+// page for every client. A non-identity Content-Encoding means the body is
+// compressed bytes, not HTML. serveDynamic already asks the upstream for
+// the full identity representation; this is the backstop for upstreams
+// that ignore the request.
 func (c *captureWriter) isConvertibleHTML() bool {
 	if c.overflow {
 		return false
 	}
-	if c.status < 200 || c.status >= 300 {
+	if c.status != http.StatusOK {
+		return false
+	}
+	if ce := strings.TrimSpace(c.hdr.Get("Content-Encoding")); ce != "" && !strings.EqualFold(ce, "identity") {
 		return false
 	}
 	ct := c.hdr.Get("Content-Type")
