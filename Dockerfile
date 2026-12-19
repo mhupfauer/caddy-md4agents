@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.29
 
 # We build with an explicit modern Go toolchain (not caddy:builder) so the
 # resulting binary's embedded buildinfo points at a Go stdlib without the
