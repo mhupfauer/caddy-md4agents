@@ -5,8 +5,8 @@ go 1.26.0
 toolchain go1.27.5
 
 require (
-	github.com/JohannesKaufmann/dom v0.3.1
-	github.com/JohannesKaufmann/html-to-markdown/v2 v2.5.2
+	github.com/JohannesKaufmann/dom v0.3.2
+	github.com/JohannesKaufmann/html-to-markdown/v2 v2.5.3
 	github.com/caddyserver/caddy/v2 v2.11.9
 	github.com/hashicorp/golang-lru/v2 v2.0.7
 	go.uber.org/zap v1.28.0
