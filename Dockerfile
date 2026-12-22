@@ -8,7 +8,7 @@ ARG GO_BUILDER_TAG=1.27-alpine
 ARG CADDY_RUNTIME_TAG=latest
 # Pinned to a tagged xcaddy release so `go install` resolves the version
 # through Go's checksum database (sumdb) and the build is reproducible.
-ARG XCADDY_VERSION=v0.4.5
+ARG XCADDY_VERSION=v0.4.7
 
 # ----- build stage -----------------------------------------------------------
 # Runs on the build host's own architecture ($BUILDPLATFORM) and cross-compiles
