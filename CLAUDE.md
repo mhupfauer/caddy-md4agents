@@ -37,7 +37,7 @@ gofmt -l .                                       # CI fails on diff
 End-to-end (matches CI `build` job):
 
 ```sh
-go install github.com/caddyserver/xcaddy/cmd/xcaddy@v0.4.5
+go install github.com/caddyserver/xcaddy/cmd/xcaddy@v0.4.7
 xcaddy build --with github.com/mhupfauer/caddy-md4agents=. --output ./caddy
 ./caddy list-modules | grep '^http.handlers.markdown_for_agents$'
 ```

@@ -114,7 +114,7 @@ jobs:
       - name: install xcaddy
         # Pinned to match Dockerfile so CI verifies the same xcaddy that
         # ships in the published image.
-        run: go install github.com/caddyserver/xcaddy/cmd/xcaddy@v0.4.5
+        run: go install github.com/caddyserver/xcaddy/cmd/xcaddy@v0.4.7
 
       - name: xcaddy build with local plugin
         # Pass the Caddy version resolved from go.mod so the built binary's
