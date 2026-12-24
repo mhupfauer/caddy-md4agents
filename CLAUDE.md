@@ -95,7 +95,9 @@ Vulnerability alerts on this repo fall into three buckets, each with a fixed rem
 - **Base-image package CVEs (`Dockerfile`, e.g. curl/openssl)** — the runtime
   stage runs `apk upgrade --no-cache <pkgs>` to pull Alpine's patched build
   ahead of an upstream `caddy` rebuild. Add the flagged package to that line;
-  it no-ops cleanly if Alpine hasn't shipped the fix yet. `base-image-refresh.yml`
+  it no-ops cleanly if Alpine hasn't shipped the fix yet. `docker.yml` never
+  caches the `runtime` stage (`no-cache-filters`), so any manual dispatch picks
+  up newly patched packages. `base-image-refresh.yml`
   picks up the upstream fix automatically once published.
 - **Dependency CVEs (module graph)** — `go get <module>@<fixed>` +
   `go mod tidy`, mirroring Renovate's `go modules` group. If the
