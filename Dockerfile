@@ -63,7 +63,10 @@ RUN CADDY_VERSION="$(go list -m -f '{{.Version}}' github.com/caddyserver/caddy/v
     fi
 
 # ----- runtime stage ---------------------------------------------------------
-FROM caddy:${CADDY_RUNTIME_TAG}
+# docker.yml excludes this stage from the build cache by name (`no-cache-filters`):
+# a cached `apk upgrade` layer would keep shipping old packages until the base
+# image changes. Keep the two in sync when renaming.
+FROM caddy:${CADDY_RUNTIME_TAG} AS runtime
 
 # Pull patched c-ares/curl/openssl (and their libs, when present) from the
 # Alpine repo to clear the c-ares, curl, and openssl CVEs flagged against

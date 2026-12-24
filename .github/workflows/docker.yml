@@ -96,3 +96,6 @@ jobs:
           sbom: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          # Always re-run the runtime stage's `apk upgrade`; its cache key
+          # does not change when Alpine publishes patched packages.
+          no-cache-filters: runtime
